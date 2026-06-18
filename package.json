@@ -1,0 +1,10 @@
+{
+  "name": "bookleaf-royalty-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BookLeaf Assignment 2 — Author Royalty Dashboard (Bubble.io + n8n)",
+  "scripts": {
+    "generate:csv": "node scripts/generate-import-csvs.mjs",
+    "generate:payload": "node scripts/generate-sample-payload.mjs"
+  }
+}

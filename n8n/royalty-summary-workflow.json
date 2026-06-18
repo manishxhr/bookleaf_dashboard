@@ -1,0 +1,266 @@
+{
+  "name": "BookLeaf Royalty Summary",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bookleaf-royalty-summary",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "bookleaf-royalty-summary"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "secret-check",
+              "leftValue": "={{ $json.body.secret || $json.headers['x-bookleaf-secret'] }}",
+              "rightValue": "={{ $env.BOOKLEAF_WEBHOOK_SECRET }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000002",
+      "name": "Validate Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"Unauthorized\" } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000003",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [680, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.BUBBLE_API_BASE_URL }}/obj/author",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "constraints",
+              "value": "={{ JSON.stringify([{ key: 'author_id', constraint_type: 'equals', value: $json.body.author_id }]) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000004",
+      "name": "Fetch Author",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "Bubble API Token"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.BUBBLE_API_BASE_URL }}/obj/book",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "constraints",
+              "value": "={{ JSON.stringify([{ key: 'author', constraint_type: 'equals', value: $('Fetch Author').item.json.response.results[0]._id }]) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000005",
+      "name": "Fetch Books",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "Bubble API Token"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhook = $('Webhook').first().json.body;\nconst authorRes = $('Fetch Author').first().json;\nconst booksRes = $('Fetch Books').first().json;\n\nif (!authorRes?.response?.results?.length) {\n  throw new Error('Author not found: ' + webhook.author_id);\n}\n\nconst author = authorRes.response.results[0];\nconst books = booksRes?.response?.results ?? [];\nconst today = new Date();\nconst ms90 = 90 * 24 * 60 * 60 * 1000;\n\nfunction isPublished(status) {\n  return (status || '').includes('Published');\n}\n\nfunction isOverdue(book) {\n  if (!isPublished(book.status) || (book.royalty_pending || 0) <= 0) return false;\n  const pub = book.publication_date ? new Date(book.publication_date) : null;\n  const last = book.last_royalty_payout_date ? new Date(book.last_royalty_payout_date) : null;\n  if (!last && pub && today - pub > ms90) return true;\n  if (last && today - last > ms90) return true;\n  return false;\n}\n\nconst published = books.filter(b => isPublished(b.status));\nconst inProduction = books.filter(b => (b.status || '').includes('In Production'));\n\nconst summary = published.reduce(\n  (acc, b) => ({\n    earned: acc.earned + (b.total_royalty_earned || 0),\n    paid: acc.paid + (b.royalty_paid || 0),\n    pending: acc.pending + (b.royalty_pending || 0),\n  }),\n  { earned: 0, paid: 0, pending: 0 }\n);\n\nconst bookLines = books.map(b => {\n  const platforms = Array.isArray(b.available_on) ? b.available_on.join(', ') : (b.available_on || '');\n  return [\n    `Title: ${b.title}`,\n    `Status: ${b.status}`,\n    `ISBN: ${b.isbn}`,\n    `Publication: ${b.publication_date || 'N/A'}`,\n    `Copies sold: ${b.total_copies_sold || 0}`,\n    `Earned: ₹${(b.total_royalty_earned || 0).toLocaleString('en-IN')}`,\n    `Paid: ₹${(b.royalty_paid || 0).toLocaleString('en-IN')}`,\n    `Pending: ₹${(b.royalty_pending || 0).toLocaleString('en-IN')}`,\n    `Last payout: ${b.last_royalty_payout_date || 'Never'}`,\n    `Overdue: ${isOverdue(b) ? 'Yes' : 'No'}`,\n    `Platforms: ${platforms}`,\n  ].join('\\n');\n}).join('\\n\\n---\\n\\n');\n\nconst hasOverdue = published.some(isOverdue);\n\nconst userPrompt = `Generate a royalty summary email for this author.\\n\\nAuthor: ${author.name} (${author.email}), ${author.city}\\nMember since: ${author.joined_date}\\n\\nTotals (published): Earned ₹${summary.earned.toLocaleString('en-IN')}, Paid ₹${summary.paid.toLocaleString('en-IN')}, Pending ₹${summary.pending.toLocaleString('en-IN')}\\nHas overdue: ${hasOverdue}\\nIn-production books: ${inProduction.length}\\nToday: ${today.toISOString().slice(0, 10)}\\n\\nBooks:\\n${bookLines}`;\n\nreturn [{\n  json: {\n    notification_log_id: webhook.notification_log_id,\n    idempotency_key: webhook.idempotency_key,\n    author_id: webhook.author_id,\n    author_name: author.name,\n    userPrompt,\n    summary,\n    has_overdue: hasOverdue,\n  }\n}];"
+      },
+      "id": "a1000001-0001-4000-8000-000000000006",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "complete",
+        "chatModel": "gpt-4o-mini",
+        "prompt": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a BookLeaf Publishing royalty communications specialist. Write professional royalty summary emails. Royalty policy: quarterly calculation, paid within 45 days after quarter end, minimum payout ₹1,000. Tone: empathetic, specific numbers, clear next steps. Return JSON only: {\"subject\":\"...\",\"body\":\"...\"}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.userPrompt }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.6,
+          "maxTokens": 900,
+          "responseFormat": "json_object"
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000007",
+      "name": "OpenAI",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [1340, 200],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_CREDENTIAL_ID",
+          "name": "OpenAI"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Build Prompt').first().json;\nlet subject = 'Your BookLeaf Royalty Summary';\nlet body = '';\n\ntry {\n  const raw = $input.first().json.message?.content || $input.first().json.text || '';\n  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;\n  subject = parsed.subject || subject;\n  body = parsed.body || raw;\n} catch (e) {\n  const s = ctx.summary;\n  subject = `Your BookLeaf Royalty Summary — ${ctx.author_name}`;\n  body = `Dear ${ctx.author_name},\\n\\nHere is your royalty summary.\\n\\nTotal earned: ₹${s.earned.toLocaleString('en-IN')}\\nTotal paid: ₹${s.paid.toLocaleString('en-IN')}\\nTotal pending: ₹${s.pending.toLocaleString('en-IN')}\\n\\n${ctx.has_overdue ? 'Our team is reviewing your pending royalties and will follow up within 48 hours.' : 'Thank you for publishing with BookLeaf.'}\\n\\nWarm regards,\\nBookLeaf Author Relations`;\n}\n\nreturn [{ json: { ...ctx, email_subject: subject, email_body: body, status: 'Success', error_message: '' } }];"
+      },
+      "id": "a1000001-0001-4000-8000-000000000008",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhook = $('Webhook').first().json.body;\nconst err = $input.first().json.error?.message || $input.first().json.message || 'Workflow step failed';\nreturn [{\n  json: {\n    notification_log_id: webhook.notification_log_id,\n    status: 'Failed',\n    email_subject: '',\n    email_body: '',\n    error_message: String(err),\n  }\n}];"
+      },
+      "id": "a1000001-0001-4000-8000-000000000009",
+      "name": "Format Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.BUBBLE_CALLBACK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  secret: $env.BOOKLEAF_WEBHOOK_SECRET,\n  notification_log_id: $json.notification_log_id,\n  status: $json.status,\n  email_subject: $json.email_subject,\n  email_body: $json.email_body,\n  error_message: $json.error_message || ''\n} }}",
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000010",
+      "name": "Callback Bubble",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 300],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"ok\": true, \"notification_log_id\": $('Build Prompt').first().json.notification_log_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000011",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2000, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[{ "node": "Validate Secret", "type": "main", "index": 0 }]]
+    },
+    "Validate Secret": {
+      "main": [
+        [{ "node": "Fetch Author", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Author": {
+      "main": [
+        [{ "node": "Fetch Books", "type": "main", "index": 0 }],
+        [{ "node": "Format Failure", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Books": {
+      "main": [
+        [{ "node": "Build Prompt", "type": "main", "index": 0 }],
+        [{ "node": "Format Failure", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Prompt": {
+      "main": [[{ "node": "OpenAI", "type": "main", "index": 0 }]]
+    },
+    "OpenAI": {
+      "main": [
+        [{ "node": "Parse AI Response", "type": "main", "index": 0 }],
+        [{ "node": "Format Failure", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [[{ "node": "Callback Bubble", "type": "main", "index": 0 }]]
+    },
+    "Format Failure": {
+      "main": [[{ "node": "Callback Bubble", "type": "main", "index": 0 }]]
+    },
+    "Callback Bubble": {
+      "main": [[{ "node": "Respond 200", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
